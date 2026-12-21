@@ -116,7 +116,8 @@ class Critics(nn.Module):
 
 
 class TD3:
-    def __init__(self, width, seed):
+    def __init__(self, width, seed, anchor=False):
+        self.anchor = anchor
         torch.manual_seed(seed+73)
         self.actor, self.q = Actor(width), Critics(width)
         self.slow_actor = deepcopy(self.actor).requires_grad_(False)
@@ -144,6 +145,11 @@ class TD3:
                 self.q.requires_grad_(False)
                 act = self.actor(hist, goal)
                 obj = -self.q(hist, goal, act)[0].mean()+.02*act.square().mean()
+                if self.anchor:
+                    # The first n examples are successful hindsight subtrajectories.
+                    # Never clone an action just because its requested goal was hard.
+                    n = HINDSIGHT if len(replay.original) else BATCH
+                    obj = obj + 2.*F.mse_loss(act[:n], a[:n])
                 update(obj, self.pi_opt, self.actor.parameters())
                 self.q.requires_grad_(True)
                 with torch.no_grad():
@@ -171,12 +177,12 @@ def collect(envs, video, actor, starts, goals, rng):
     return np.stack(states, 1), np.stack(actions, 1)
 
 
-def train_rl(video, prefix, actions, seed, width=192):
+def train_rl(video, prefix, actions, seed, width=192, anchor=False):
     if len(prefix) != PREFIX or len(actions) != PREFIX:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
-    policy = TD3(width, seed)
+    policy = TD3(width, seed, anchor=anchor)
     replay = Replay(seed+891)
     replay.add(video, prefix, actions)
     print(f'Initial HER pairs {len(replay.future)}', flush=True)
