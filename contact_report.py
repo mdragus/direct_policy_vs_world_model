@@ -45,7 +45,7 @@ td.meter b{isolation:isolate;color:var(--color)}.dash{color:#688087}.big{font-si
 <label>Sort by<select id="metric"><option value="final">Final overlap</option><option value="best">Best overlap</option><option value="success">Solved at any step</option><option value="final_success">Solved at step 24</option></select></label></div>
 <p id="takeaway"></p>
 <div class="scroll"><table><thead><tr><th>Controller</th><th>Best overlap</th><th>Final overlap</th><th>Solved</th><th>Solved at end</th></tr></thead><tbody id="board"></tbody></table></div>
-<p class="light">Best is the highest T overlap in each trial, averaged across trials. Final uses move 24. Solved counts trials that exceeded 95% overlap. The plain TD3 variants were evaluated at 20,088 steps with random data only.</p>
+<p class="light">Best is the highest T overlap in each trial, averaged across trials. Final uses move 24. Solved counts trials that exceeded 95% overlap. Plain TD3 and the T-relative RL variants use random data. T-relative TD3 without imitation was tested only at 20,088 steps.</p>
 </section>
 <div class="cols"><article><h3>Does rotating the coordinates help?</h3><p id="axes"></p><p class="light">Both policies estimate the T stem from its decoded silhouette. One rotates all vectors into that frame and converts its chosen move back to the simulator coordinates.</p></article>
 <article><h3>Does teaching a stop help?</h3><p id="brake"></p><p class="light">The hold loss asks the actor for zero displacement if its current T is already the goal. These paired intervals resample tasks after averaging seeds.</p></article></div>
@@ -147,7 +147,7 @@ def build(base, out):
             return list(csv.DictReader(f))
     data = dict(scores=rows('results.csv'), deltas=rows('contrasts.csv'),
                 samples=json.loads((base/'replays.json').read_text()))
-    if len(data['scores']) != 78 or len(data['samples']) != 3:
+    if len(data['scores']) not in (78, 82) or len(data['samples']) != 3:
         raise ValueError('Incomplete result set')
     payload = json.dumps(data, allow_nan=False, separators=(',', ':')).replace('<', r'\u003c')
     out.write_text(TEMPLATE.replace('__DATA__', payload), encoding='utf-8')
