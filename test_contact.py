@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 from autonomous import HORIZON, PREFIX, RANDOM_EPISODES, random_start
+from body_frame import Framed, stem_basis
 from contact_data import strike
 from contact_runs import focused, useful
 from hindsight import PARALLEL, SCHEDULE, Replay, TD3
@@ -44,6 +45,29 @@ class ExplorationTest(unittest.TestCase):
         ctrl, hold = [focused(z, a, 12, 4, stop) for stop in (False, True)]
         self.assertTrue(any(not torch.equal(x, y) for x, y in zip(ctrl.parameters(), hold.parameters())))
         self.assertTrue(torch.isfinite(hold(z[:, :3], z[:, 3])).all())
+
+    def test_visual_stem_and_reference_frame(self):
+        from models import pixels, render
+        angle = torch.linspace(-np.pi, np.pi, 91)
+        pose = torch.full((len(angle), 5), 256.)
+        pose[:, 4] = angle
+        _, mask = pixels(render(pose))
+        direction = torch.nn.functional.normalize(mask @ stem_basis(), dim=-1)
+        true = torch.stack((-angle.sin(), angle.cos()), dim=-1)
+        self.assertGreater(float((direction*true).sum(-1).mean()), .99)
+        x = torch.rand(16, 4, 6)
+        x[:, :, 4:] = direction[:16, None]
+        model = Framed(Video(), rotate=True)
+        ref = model.predict(x[:, :3], x[:, 3])
+        rotation = torch.tensor([[0., 1.], [-1., 0.]])
+        turned = (x.reshape(-1, 2) @ rotation).reshape_as(x)
+        turned[:, :, :4] += torch.tensor([1., 2., 1., 2.])
+        torch.testing.assert_close(model.predict(turned[:, :3], turned[:, 3]), ref @ rotation)
+        # The goal pusher is not an input to the body-frame policy.
+        x[:, 3, :2] = -1000.
+        torch.testing.assert_close(model.predict(x[:, :3], x[:, 3]), ref)
+        model.slow = True
+        torch.testing.assert_close(model.predict(x[:, :3], x[:, 2]), torch.zeros_like(ref))
 
     def test_scaled_online_counts(self):
         for scale in (1, 5):
