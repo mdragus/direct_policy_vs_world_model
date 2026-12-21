@@ -44,9 +44,9 @@ class Replay:
     Each row is (episode, time, goal frame), with -1 denoting the requested goal.
     Cache exact overlap before and after a transition for each future goal.
     """
-    def __init__(self, seed):
+    def __init__(self, seed, episodes=RANDOM_EPISODES):
         self.rng = np.random.default_rng(seed)
-        n, t = RANDOM_EPISODES, HORIZON
+        n, t = episodes, HORIZON
         self.h = torch.empty(n, t+1, HISTORY, DIM)
         self.a = torch.empty(n, t, 2)
         self.g = torch.empty(n, t+2, DIM)
@@ -116,7 +116,8 @@ class Critics(nn.Module):
 
 
 class TD3:
-    def __init__(self, width, seed, anchor=False):
+    def __init__(self, width, seed, anchor=False, stop=False):
+        self.stop = stop
         self.anchor = anchor
         torch.manual_seed(seed+73)
         self.actor, self.q = Actor(width), Critics(width)
@@ -150,6 +151,11 @@ class TD3:
                     # Never clone an action just because its requested goal was hard.
                     n = HINDSIGHT if len(replay.original) else BATCH
                     obj = obj + 2.*F.mse_loss(act[:n], a[:n])
+                if self.stop:
+                    # When the current T is the goal, request no further pusher travel.
+                    # This is an explicit prior, independent of simulator rewards.
+                    hold = self.actor(hist, hide_pusher(hist[:, -1]))
+                    obj = obj + 1.5*hold.square().mean()
                 update(obj, self.pi_opt, self.actor.parameters())
                 self.q.requires_grad_(True)
                 with torch.no_grad():
@@ -177,20 +183,21 @@ def collect(envs, video, actor, starts, goals, rng):
     return np.stack(states, 1), np.stack(actions, 1)
 
 
-def train_rl(video, prefix, actions, seed, width=192, anchor=False):
-    if len(prefix) != PREFIX or len(actions) != PREFIX:
+def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1):
+    if scale < 1 or len(prefix) != PREFIX*scale or len(actions) != PREFIX*scale:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
-    policy = TD3(width, seed, anchor=anchor)
-    replay = Replay(seed+891)
+    policy = TD3(width, seed, anchor=anchor, stop=stop)
+    replay = Replay(seed+891, RANDOM_EPISODES*scale)
+    schedule = np.repeat(SCHEDULE, scale).tolist()
     replay.add(video, prefix, actions)
     print(f'Initial HER pairs {len(replay.future)}', flush=True)
-    policy.learn(replay, 1800)
+    policy.learn(replay, 1800*scale)
     envs = [Counter(simulator()) for _ in range(PARALLEL)]
     series, states, acts = [], [prefix], [actions]
     try:
-        for i, horizon in enumerate(SCHEDULE):
+        for i, horizon in enumerate(schedule):
             ids = rng.choice(bank[horizon], PARALLEL, replace=len(bank[horizon]) < PARALLEL)
             goals = prefix[ids, horizon]
             s, a = collect(envs, video, policy.actor, prefix[ids, 0], goals, rng)
@@ -205,11 +212,11 @@ def train_rl(video, prefix, actions, seed, width=192, anchor=False):
                        future_pairs=len(replay.future), requested_pairs=len(replay.original),
                        goal_ids=ids.tolist())
             series.append(row)
-            if i+1 == len(SCHEDULE) or SCHEDULE[i+1] != horizon:
+            if i+1 == len(schedule) or schedule[i+1] != horizon:
                 print(f"RL horizon {horizon}, steps {row['controller_steps']}, "
                       f"HER pairs {row['future_pairs']}, critic loss {loss:.4f}", flush=True)
         online = sum(e.steps for e in envs)
-        if replay.count != RANDOM_EPISODES or online+PREFIX*HORIZON != 20088:
+        if replay.count != RANDOM_EPISODES*scale or online+len(prefix)*HORIZON != 20088*scale:
             raise RuntimeError('Unequal training step budgets')
     finally:
         for e in envs:
