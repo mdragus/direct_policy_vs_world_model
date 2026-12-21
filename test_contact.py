@@ -1,0 +1,67 @@
+import unittest
+
+import numpy as np
+import torch
+
+from autonomous import HORIZON, PREFIX, RANDOM_EPISODES, random_start
+from contact_data import strike
+from contact_runs import focused, useful
+from hindsight import PARALLEL, SCHEDULE, Replay, TD3
+from models import DIM, Video
+
+
+class ExplorationTest(unittest.TestCase):
+    def setUp(self):
+        torch.set_num_threads(1)
+        torch.manual_seed(19)
+
+    def test_strike_limits(self):
+        rng = np.random.default_rng(21)
+        for _ in range(12):
+            start = random_start(rng)
+            moves = strike(start, rng)
+            speed = np.linalg.norm(moves, axis=-1)
+            self.assertEqual(moves.shape, (12, 2))
+            self.assertTrue(np.isfinite(speed).all())
+            self.assertGreater(speed[0], 20)
+            self.assertLessEqual(speed.max(), 64.01)
+            self.assertLess((moves@moves[0]).min(), 0)
+
+    def test_change_filter_reads_only_the_block(self):
+        z = torch.zeros(4, 25, DIM)
+        z[:, :, :2] = torch.randn(4, 25, 2)
+        self.assertFalse(len(useful(z)))
+        z[2, 15:, 2] = .25
+        episode, time, goal = useful(z).T
+        self.assertTrue(len(time))
+        self.assertTrue((episode == 2).all())
+        self.assertTrue(((time < 15) & (goal >= 15) & (goal-time <= 12)).all())
+        self.assertTrue((time <= 21).all())
+
+    def test_stop_loss_updates_head(self):
+        z = torch.rand(4, 25, DIM)
+        a = torch.rand(4, 24, 2)
+        ctrl, hold = [focused(z, a, 12, 4, stop) for stop in (False, True)]
+        self.assertTrue(any(not torch.equal(x, y) for x, y in zip(ctrl.parameters(), hold.parameters())))
+        self.assertTrue(torch.isfinite(hold(z[:, :3], z[:, 3])).all())
+
+    def test_scaled_online_counts(self):
+        for scale in (1, 5):
+            episodes = (len(SCHEDULE)*PARALLEL+PREFIX)*scale
+            self.assertEqual(episodes, RANDOM_EPISODES*scale)
+            self.assertEqual(episodes*HORIZON, 20088*scale)
+
+    def test_stop_actor_and_replay(self):
+        s = np.tile([130., 140., 180., 160., .5], (4, 25, 1))
+        s[:, :, 2] += 2*np.arange(25)
+        buf = Replay(8, episodes=4)
+        net = Video().requires_grad_(False)
+        buf.add(net, s[:2], np.zeros((2, 24, 2)))
+        buf.add(net, s[2:], np.zeros((2, 24, 2)), s[2:, 12])
+        agent = TD3(24, 7, anchor=True, stop=True)
+        self.assertTrue(np.isfinite(agent.learn(buf, 4)))
+        self.assertEqual(buf.count, 4)
+
+
+if __name__ == '__main__':
+    unittest.main()
