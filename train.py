@@ -4,7 +4,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from models import CROP, HISTORY, Video, Direct, World, advance, pixels, render
+from models import HISTORY, Video, Direct, World, advance, pixels, render
 from prepare import LAG
 
 UNROLL = 3
@@ -92,7 +92,13 @@ def encode_train(model, data, device):
     return source
 
 
-def fit(source, lengths, use, batches, width, seed):
+def hide_pusher(goal):
+    # The pusher and the T occupy separate image channels. The T code is
+    # independent of the pusher. Zero is a constant sentinel in workspace units.
+    return torch.cat((torch.zeros_like(goal[..., :2]), goal[..., 2:]), -1)
+
+
+def fit(source, lengths, use, batches, width, seed, block_only=False):
     """Each matched update trains both heads on exactly the same video windows."""
     torch.manual_seed(seed+73)
     device = batches.device
@@ -109,6 +115,8 @@ def fit(source, lengths, use, batches, width, seed):
         t = row[:, HISTORY-1]
         history = z[row[:, :HISTORY]]
         goal = z[row[:, -1]]
+        if block_only:
+            goal = hide_pusher(goal)
         a_loss = (direct(history, goal)-actions[t]).square().mean()
         pred_history = history
         errors = []

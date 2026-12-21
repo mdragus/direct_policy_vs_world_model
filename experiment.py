@@ -13,7 +13,7 @@ import torch
 
 from models import HISTORY, advance, cem, pixels, render
 from prepare import LAG, SCALE, moving, reset_at, simulator
-from train import PERCENT, encode_train, fit, indices, pretrain, select
+from train import PERCENT, encode_train, fit, hide_pusher, indices, pretrain, select
 
 
 def write_csv(path, rows):
@@ -47,6 +47,8 @@ def evaluate(video, controller, data, args, device, seed, samples):
     def embed(x):
         return video.encode(*pixels(render(torch.as_tensor(x, device=device, dtype=torch.float32))))
     goal = embed(data["goals"])
+    if args.block_only:
+        goal = hide_pusher(goal)
     history = embed(states)[:, None].expand(-1, HISTORY, -1)
     rng = torch.Generator(device=device).manual_seed(seed+881)
     trajectories, commands, overlap = [states], [], [initial]
@@ -54,7 +56,8 @@ def evaluate(video, controller, data, args, device, seed, samples):
     for _ in range(args.budget):
         before = perf_counter()
         if samples:
-            action = cem(controller, history, goal, samples, args.horizon, args.iters, rng)
+            action = cem(controller, history, goal, samples, args.horizon, args.iters, rng,
+                         pusher_weight=0. if args.block_only else .08)
         else:
             action = controller(history, goal)
         relative = action.clamp(-2., 2.).cpu().numpy()
@@ -135,7 +138,7 @@ def run(args):
             use = select(lengths, pct, seed)
             directory = root / f"expert{pct:03}"
             directory.mkdir()
-            direct, world, stats = fit(source, lengths, use, batches, args.width, seed)
+            direct, world, stats = fit(source, lengths, use, batches, args.width, seed, args.block_only)
             stats.update(report)
             stats["expert_ids"] = data["train_ids"][use].tolist()
             train_obs = np.where(np.repeat(use, lengths)[:, None], data["expert"], data["random"])
@@ -163,6 +166,7 @@ def run(args):
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--block-only", action="store_true", help="Hide the pusher from the goal during training and testing")
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--seeds", type=int, nargs="+", default=[7])

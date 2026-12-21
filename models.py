@@ -103,15 +103,15 @@ def advance(history, z):
     return torch.cat((history[..., 1:, :], z.unsqueeze(-2)), -2)
 
 
-def distance(z, goal):
+def distance(z, goal, pusher_weight=.08):
     diff = z - goal
     # Pusher distance guides approach, block pose dominates the objective.
-    return (.08*diff[..., :2].square().sum(-1) + diff[..., 2:4].square().sum(-1)
+    return (pusher_weight*diff[..., :2].square().sum(-1) + diff[..., 2:4].square().sum(-1)
             + .5*diff[..., 4:].square().sum(-1))
 
 
 @torch.no_grad()
-def cem(world, history, goal, samples, horizon, iterations, rng):
+def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.08):
     """Batched receding-horizon CEM over relative pusher targets."""
     batch = history.shape[0]
     mean = history.new_zeros(batch, 1, horizon, 2)
@@ -125,7 +125,7 @@ def cem(world, history, goal, samples, horizon, iterations, rng):
         for action in plans.unbind(2):
             z = world(rollout, action)
             rollout = advance(rollout, z)
-        cost = distance(z, goal[:, None])
+        cost = distance(z, goal[:, None], pusher_weight)
         top = cost.topk(max(2, samples//8), largest=False, dim=1).indices
         elite = plans.gather(1, top[..., None, None].expand(-1, -1, horizon, 2))
         mean = elite.mean(1, keepdim=True)
