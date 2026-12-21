@@ -1,0 +1,9 @@
+# Python 3.11 or 3.12. Install the GPU build of PyTorch first on CUDA hosts.
+torch>=2.3
+numpy>=1.26
+gym-pusht==0.1.8
+pymunk==6.11.1
+shapely>=2
+zarr==2.18.7
+numcodecs==0.15.2
+setuptools<81
