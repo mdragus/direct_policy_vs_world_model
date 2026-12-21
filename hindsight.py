@@ -116,11 +116,11 @@ class Critics(nn.Module):
 
 
 class TD3:
-    def __init__(self, width, seed, anchor=False, stop=False):
+    def __init__(self, width, seed, anchor=False, stop=False, networks=(Actor, Critics)):
         self.stop = stop
         self.anchor = anchor
         torch.manual_seed(seed+73)
-        self.actor, self.q = Actor(width), Critics(width)
+        self.actor, self.q = (factory(width) for factory in networks)
         self.slow_actor = deepcopy(self.actor).requires_grad_(False)
         self.slow_q = deepcopy(self.q).requires_grad_(False)
         self.pi_opt = torch.optim.Adam(self.actor.parameters(), lr=.0003)
@@ -183,12 +183,13 @@ def collect(envs, video, actor, starts, goals, rng):
     return np.stack(states, 1), np.stack(actions, 1)
 
 
-def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1):
+def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1,
+             networks=(Actor, Critics)):
     if scale < 1 or len(prefix) != PREFIX*scale or len(actions) != PREFIX*scale:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
-    policy = TD3(width, seed, anchor=anchor, stop=stop)
+    policy = TD3(width, seed, anchor=anchor, stop=stop, networks=networks)
     replay = Replay(seed+891, RANDOM_EPISODES*scale)
     schedule = np.repeat(SCHEDULE, scale).tolist()
     replay.add(video, prefix, actions)
