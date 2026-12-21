@@ -60,6 +60,25 @@ Use `--partial` to inspect complete three-seed groups while other jobs run. Each
 
 The new evaluation contains the first 100 tasks and 100 additional tasks from the same generator. The audit reports them separately. This is exploratory work. In particular, follow-up training choices were informed by earlier results. Best coverage measures whether the controller approaches a goal. Final coverage measures how much overlap it retains at move 24. A successful trial exceeds 95% overlap at least once. Final success uses the same threshold at the last move. The task bootstrap conditions on these seeds and does not adjust for multiple comparisons.
 
+### RL with the T as a reference frame
+
+For the random waypoint pool, the additional RL controls apply the T-based coordinate transformation to both the actor and critics. They reuse the same training loop. The local actor has 46,514 parameters, compared with the original 47,234. The original TD3 actor and the T-relative hybrid are also evaluated at the larger budget. The 20,088-step T-relative TD3 control isolates how well RL works in this frame without imitation or a hold loss.
+
+After the full follow-up grid, run
+
+```bash
+for seed in 7 17 27; do
+  python body_rl.py "$work" --seed "$seed"
+  for name in td3 local_hybrid; do
+    python scale_rl.py "$work" --seed "$seed" --name "$name"
+  done
+done
+python export_contact.py "$work" --scaled
+python contact_report.py "$work" --out "$work/PushT-overnight.html"
+```
+
+The export verifies the saved coverage and task pairing. It creates `results.csv`, `contrasts.csv` and `replays.json`. For the interactive viewer the three examples rank 25th, 50th and 90th of 100 by the final coverage of the higher-budget, slowed T-relative policy on the additional goals, using seed 17. Every controller is shown the same three examples. Some variants were designed after observing other results, so comparisons are exploratory.
+
 ## Reproduce the pilot
 
 Use Python 3.12. A CPU is sufficient for these small models. For a CUDA run, install a compatible PyTorch build before installing the remaining requirements and pass `--device cuda` to both training commands.
