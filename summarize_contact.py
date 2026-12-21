@@ -28,7 +28,8 @@ def read_group(base, scale, source, job, seed):
     if meta != expected:
         raise ValueError(f'Inconsistent metadata in {folder}')
     scores = {}
-    for method in GROUPS[job]:
+    methods = ('local', 'local_slow', 'translated') if job == 'frames' else GROUPS[job]
+    for method in methods:
         with (folder/(method+'.csv')).open() as f:
             rows = list(csv.DictReader(f))
         if [int(r['task']) for r in rows] != list(range(200)):
@@ -44,19 +45,22 @@ def read_group(base, scale, source, job, seed):
             np.testing.assert_allclose(metrics[:, :2], np.stack([trace.max(0), trace[-1]], 1))
             np.testing.assert_array_equal(metrics[:, 2:4], metrics[:, :2] > .95)
         scores[method] = metrics
-    if job != 'offline':
+    if job in ('hybrid', 'hybrid_hold'):
         info = json.loads((folder/'training.json').read_text())
         if info['steps'] != scale*13392 or info['curriculum'][-1]['controller_steps'] != 20088*scale:
             raise ValueError('RL accounting error')
     return scores
 
 
-def compare(base, scales, partial=False):
+def compare(base, scales, partial=False, frames=False):
+    groups = GROUPS.copy()
+    if frames:
+        groups['frames'] = ('local', 'local_slow', 'translated')
     summary, gaps = [], []
     for scale in scales:
         scores = {}
         for source in SOURCES:
-            for job, methods in GROUPS.items():
+            for job, methods in groups.items():
                 paths = [base/f'pool{scale}'/f'seed{s}'/source/job/'done.json' for s in SEEDS]
                 if partial and not all(p.exists() for p in paths):
                     continue
@@ -78,6 +82,10 @@ def compare(base, scales, partial=False):
                 if name in ['hold', 'hybrid_hold']:
                     contrasts.append(('effect_of_stopping', source,
                                       'focused' if name == 'hold' else 'hybrid'))
+                if name == 'local':
+                    contrasts.append(('effect_of_rotation', source, 'translated'))
+                if name == 'local_slow':
+                    contrasts.append(('effect_of_tapering', source, 'local'))
                 for label, other_data, other_model in contrasts:
                     ref = (other_data, other_model)
                     if ref not in scores or (source, name) == ref:
@@ -87,7 +95,7 @@ def compare(base, scales, partial=False):
                                      contrast=label, baseline_data=other_data, baseline=other_model,
                                      best_pp=bootstrap(delta[:, 0]), final_pp=bootstrap(delta[:, 1])))
     if summary:
-        suffix = '-partial' if partial else ''
+        suffix = ('-all' if frames else '') + ('-partial' if partial else '')
         write_csv(base/('summary'+suffix+'.csv'), summary)
         if gaps:
             write_csv(base/('paired'+suffix+'.csv'), gaps)
@@ -99,5 +107,6 @@ if __name__ == '__main__':
     p.add_argument('base', type=Path)
     p.add_argument('--scales', type=int, nargs='+', choices=(1, 5), default=[1, 5])
     p.add_argument('--partial', action='store_true', help='Include only methods with all three seeds')
+    p.add_argument('--frames', action='store_true', help='Include the additional body-frame policy comparisons')
     a = p.parse_args()
-    compare(a.base, a.scales, a.partial)
+    compare(a.base, a.scales, a.partial, a.frames)
