@@ -60,7 +60,7 @@ def collect(folder):
     return clips
 
 
-def render(record,case,preview=False):
+def render(record,case,preview=False,expected=None):
     seed,task,slug,left,right,title,pause,intro,inside,end=case
     tracks=record['tracks']
     assert (seed,task,left,right)==(record['seed'],record['task'],*(t['model'] for t in tracks))
@@ -73,9 +73,10 @@ def render(record,case,preview=False):
         np.testing.assert_allclose(st[0],states[0][0])
         np.testing.assert_allclose(coverage(blocks(st),blocks(goal)),curve,atol=1e-6)
     assert all(len(st)==241 for st in states)
-    assert [round(100*curve[-1],1) for curve in curves]=={
-        'Routes':[40.7,60.9],'Planner':[72.4,85.1],'Replan':[66.6,49.9],
-        'Wrong-way':[35.6,55.4],'Solution':[54.8,98.3]}[slug]
+    if expected is None:
+        expected = {'Routes':[40.7,60.9],'Planner':[72.4,85.1],'Replan':[66.6,49.9],
+                    'Wrong-way':[35.6,55.4],'Solution':[54.8,98.3]}[slug]
+    assert [round(100*curve[-1],1) for curve in curves]==expected
     # Use the same fixed camera, pivot and scale in the two panels.
     pts=[target]+extent(states[0])+extent(states[1])
     cams=[camera(x,pts,height=495,cy=436) for x in PANELS]
