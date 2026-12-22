@@ -16,7 +16,16 @@ from reward_shaping import DIAMETER, WEIGHTS
 from zero_demo import digest
 
 MODES = {'td3': 'overlap', 'local_hybrid': 'overlap', 'local_align': 'align',
-         'local_near': 'near', 'local_both': 'both'}
+         'local_near': 'near', 'local_both': 'both', 'local_precision': 'both',
+         'local_wide': 'both', 'local_wide_precision': 'both'}
+
+
+def wider_actor(width):
+    # Keep the critics and subsequent TD3 noise stream identical to the base run.
+    with torch.random.fork_rng(devices=[]):
+        wide = LocalActor(2*width)
+    LocalActor(width)  # Advance the CPU RNG by exactly the original actor initialization.
+    return wide
 
 
 def run(base, seed, name):
@@ -39,10 +48,13 @@ def run(base, seed, name):
         states = f['states'][:PREFIX*scale].copy()
         actions = f['actions'][:PREFIX*scale].copy()
     mode = MODES[name]
-    settings = dict(shaping=mode)
+    wide = name in ('local_wide', 'local_wide_precision')
+    precision = name in ('local_precision', 'local_wide_precision')
+    settings = dict(shaping=mode, precision=precision)
     if name != 'td3':
         encoder = Projected(encoder)
-        settings.update(width=204, anchor=True, stop=True, networks=(LocalActor, LocalCritics))
+        actor = wider_actor if wide else LocalActor
+        settings.update(width=204, anchor=True, stop=True, networks=(actor, LocalCritics))
     model, s, a, progress, online = train_rl(encoder, states, actions, seed, scale=scale, **settings)
     if online != 66960 or progress[-1]['controller_steps'] != 100440:
         raise ValueError('Incorrect RL budget')
@@ -52,6 +64,7 @@ def run(base, seed, name):
     active = int(sum(moving(ep).sum() for ep in s[PREFIX*scale:]))
     summary = dict(online=online, moving=active, curriculum=progress, seed=seed,
                    shaping=mode, weights=WEIGHTS[mode], diameter=DIAMETER,
+                   precision=precision, actor_parameters=sum(p.numel() for p in model.parameters()),
                    video=digest(weights), test=digest(suite), data=digest(pool))
     (path/(name+'.json')).write_text(json.dumps(summary, indent=2)+'\n')
     print('Complete', path, name, flush=True)

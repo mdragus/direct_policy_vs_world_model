@@ -33,10 +33,14 @@ def histories(z):
     return z[:, times.clamp_min(0)]
 
 
-def rewards(before, after):
+def rewards(before, after, precision=False):
     # Positive and negative overlap changes cancel on a round trip before discounting.
     done = after > .95
-    return after-before+done, done
+    r = after-before+done
+    if precision:
+        # Extra slope on the last ten points. No extra payoff for waiting.
+        r = r + 5 * (after.clamp(.85, .95) - before.clamp(.85, .95))
+    return r, done
 
 
 class Replay:
@@ -45,7 +49,7 @@ class Replay:
     Each row is (episode, time, goal frame), with -1 denoting the requested goal.
     Cache exact overlap before and after a transition for each future goal.
     """
-    def __init__(self, seed, episodes=RANDOM_EPISODES, shaping='overlap'):
+    def __init__(self, seed, episodes=RANDOM_EPISODES, shaping='overlap', precision=False):
         self.rng = np.random.default_rng(seed)
         n, t = episodes, HORIZON
         self.h = torch.empty(n, t+1, HISTORY, DIM)
@@ -55,6 +59,7 @@ class Replay:
         if shaping not in WEIGHTS:
             raise ValueError(f'Unknown reward mode {shaping}')
         self.shaping = shaping
+        self.precision = precision
         self.bonus = None if shaping == 'overlap' else torch.full_like(self.overlap, float('nan'))
         self.count = 0
         self.future = np.empty((0, 3), dtype=np.int64)
@@ -103,7 +108,7 @@ class Replay:
             b = self.original[self.rng.integers(len(self.original), size=BATCH-n)]
             a = np.concatenate((a, b))
         i, t, f = torch.from_numpy(a).T
-        r, done = rewards(self.overlap[i, t, f], self.overlap[i, t+1, f])
+        r, done = rewards(self.overlap[i, t, f], self.overlap[i, t+1, f], self.precision)
         if self.bonus is not None:
             r = r + self.bonus[i, t+1, f]
         return self.h[i, t], self.g[i, f], self.a[i, t], r, done, self.h[i, t+1]
@@ -194,13 +199,13 @@ def collect(envs, video, actor, starts, goals, rng):
 
 
 def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1,
-             networks=(Actor, Critics), shaping='overlap'):
+             networks=(Actor, Critics), shaping='overlap', precision=False):
     if scale < 1 or len(prefix) != PREFIX*scale or len(actions) != PREFIX*scale:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
     policy = TD3(width, seed, anchor=anchor, stop=stop, networks=networks)
-    replay = Replay(seed+891, RANDOM_EPISODES*scale, shaping=shaping)
+    replay = Replay(seed+891, RANDOM_EPISODES*scale, shaping=shaping, precision=precision)
     schedule = np.repeat(SCHEDULE, scale).tolist()
     replay.add(video, prefix, actions)
     print(f'Initial HER pairs {len(replay.future)}', flush=True)
