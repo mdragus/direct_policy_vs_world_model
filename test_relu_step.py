@@ -36,3 +36,25 @@ class TestReluStep(unittest.TestCase):
             for p in [a,*net.parameters()]:
                 self.assertTrue(torch.isfinite(p.grad).all())
                 self.assertGreater(p.grad.abs().sum().item(),0.)
+
+
+class TestTransforms(unittest.TestCase):
+    def test_exact_rigid_update(self):
+        from check_transforms import apply_delta,rigid_delta,pose_error
+        torch.manual_seed(83)
+        x,y=torch.randn(2,120,5,dtype=torch.float64)*230.
+        delta=rigid_delta(x,y)
+        self.assertLessEqual(delta[:,2].abs().max().item(),torch.pi)
+        pred=apply_delta(x,delta)
+        for error in pose_error(pred,y):
+            self.assertLess(error.max().item(),1e-9)
+
+    def test_gate_conditions(self):
+        from check_transforms import max_depth,at_wall
+        x=torch.tensor([[256.,196.1,256.,211.,0.],[256.,96.,256.,211.,0.],
+                        [140.,180.,66.,211.,0.],[140.,180.,446.,211.,0.]])
+        self.assertEqual(at_wall(x).tolist(),[False,False,True,True])
+        action=torch.tensor([[0.,-1.],[0.,1.]])
+        end,whole=max_depth(ContactStep(),x[:2],torch.zeros_like(action),action)
+        self.assertEqual((end>0).tolist(),[False,False])
+        self.assertEqual((whole>0).tolist(),[True,False])

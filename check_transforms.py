@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from autonomous import VERTICES
 from contact_layer import ContactStep, rotate
 from fit_contact import pose_error
 from prepare import SCALE
@@ -30,6 +31,12 @@ def apply_delta(current,delta):
     next_angle=angle+delta[...,2]
     next_pivot=pivot+rotate(delta[...,:2],angle)
     return torch.cat([current[...,:2],next_pivot-rotate(offset,next_angle),next_angle[...,None]],-1)
+
+
+def at_wall(poses):
+    # PushT walls have centerlines at 5 and 506, each with radius 2.
+    corners=poses[:,None,2:4]+rotate(poses.new_tensor(VERTICES),poses[:,None,4])
+    return ((corners<=7)|(corners>=504)).any(2).any(1)
 
 
 def max_depth(layer,x,v,a):
@@ -65,9 +72,14 @@ def audit(base):
     shift,spin=pose_error(x,y)
     moving=shift+52*spin>.25
     depth,including_start=max_depth(ContactStep().double(),x,v,a)
+    wall=at_wall(x)
+    supported=(including_start>0)|wall
     metrics=dict(transitions=len(x),moving=int(moving.sum()),max_pivot_error_px=float(dp.max()),
                  max_angle_error_rad=float(dr.max()),missed_by_depth=int((moving&(depth<=0)).sum()),
+                 starting_contact_only=int((moving&(depth<=0)&(including_start>0)).sum()),
                  missed_including_start=int((moving&(including_start<=0)).sum()),
+                 missed_including_start_and_wall=int((moving&~supported).sum()),
+                 quiet_with_possible_contact=int((~moving&supported).sum()),
                  missed_with_two_px_margin=int((moving&(depth<=-2)).sum()),
                  max_gap_on_motion=float(-depth[moving].min()),
                  still_with_positive_depth=int((~moving&(depth>0)).sum()))

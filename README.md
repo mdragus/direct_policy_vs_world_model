@@ -8,6 +8,10 @@ How much does a controller depend on human demonstrations? This PushT pilot vari
 
 [Visual versus exact state](COORDINATES.md) compares image features, T landmarks and velocities for direct policies and learned planners.
 
+[Training on turns in place](TURNS.md) tests how mixing successful simulator demonstrations into the exact T-relative policy changes detours and solves.
+
+[Stacking ReLU contact updates](CONTACT.md) measures how accurately learned gates predict the T's next pose from coordinates and candidate actions.
+
 ## Demonstration-free comparison
 
 This follow-up is independent of the human archive. It uses the same environment, visual representation and controllers as the first pilot. It generates its own random starts, goals, video pretraining data and tests. From a fresh environment with the requirements installed, run
