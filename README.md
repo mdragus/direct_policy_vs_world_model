@@ -4,6 +4,8 @@ How much does a controller depend on human demonstrations? This PushT pilot vari
 
 [Ten-action policies and offline autoregressive training](CHUNKS.md) covers cross-attention, teacher-generated data, replay augmentation and the effect of replanning.
 
+[Rotation-only tests](ROTATION.md) compare how often each policy gets around the crossbar before pushing and include instructions for rendering five paired replays.
+
 ## Demonstration-free comparison
 
 This follow-up is independent of the human archive. It uses the same environment, visual representation and controllers as the first pilot. It generates its own random starts, goals, video pretraining data and tests. From a fresh environment with the requirements installed, run
