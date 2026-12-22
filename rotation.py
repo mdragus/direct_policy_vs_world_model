@@ -114,11 +114,14 @@ def policy(base, seed, name, video):
 
 
 @torch.inference_mode()
-def rollout(video, model, starts, goals, seed, planner, device, *, state_observer=None, score_dims=None):
+def rollout(video, model, starts, goals, seed, planner, device, *, state_observer=None, score_dims=None,
+            moves=MOVES, horizon=5):
     # The extra measurement hook copies observations after every physics step.
     # The controller receives observations only at the ordinary 10 Hz rate.
+    if moves < 1 or horizon < 1:
+        raise ValueError('Positive move limit and planning horizon required')
     envs = [simulator() for _ in starts]
-    trace = np.empty((MOVES*SUB+1, len(starts), 5), dtype=np.float64)
+    trace = np.empty((moves*SUB+1, len(starts), 5), dtype=np.float64)
     count = np.zeros(len(envs), dtype=int)
     def record(i, env):
         original = env.space.step
@@ -145,9 +148,9 @@ def rollout(video, model, starts, goals, seed, planner, device, *, state_observe
             rng = torch.Generator(device=device).manual_seed(seed+881)
             model = model.to(device)
         commands = []
-        for t in range(MOVES):
+        for t in range(moves):
             if planner:
-                action = cem(model, history.to(device), goal.to(device), 64, 5, 3, rng, 0.,
+                action = cem(model, history.to(device), goal.to(device), 64, horizon, 3, rng, 0.,
                              score_dims=score_dims)
             else:
                 action = model(history, goal)
