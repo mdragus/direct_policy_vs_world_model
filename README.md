@@ -14,6 +14,8 @@ How much does a controller depend on human demonstrations? This PushT pilot vari
 
 [ReLU policies versus planning](GATE_CONTROL.md) compares direct action prediction, frozen contact features and five-move search on the same random training data.
 
+[Longer planning horizons](HORIZONS.md) separates the effect of planning 15 moves ahead from allowing 120 moves to reach the target.
+
 ## Demonstration-free comparison
 
 This follow-up is independent of the human archive. It uses the same environment, visual representation and controllers as the first pilot. It generates its own random starts, goals, video pretraining data and tests. From a fresh environment with the requirements installed, run

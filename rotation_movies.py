@@ -60,7 +60,7 @@ def collect(folder):
     return clips
 
 
-def render(record,case,preview=False,expected=None):
+def render(record,case,preview=False,expected=None,*,moves=24,captions=None):
     seed,task,slug,left,right,title,pause,intro,inside,end=case
     tracks=record['tracks']
     assert (seed,task,left,right)==(record['seed'],record['task'],*(t['model'] for t in tracks))
@@ -72,7 +72,8 @@ def render(record,case,preview=False,expected=None):
     for st,curve in zip(states,curves):
         np.testing.assert_allclose(st[0],states[0][0])
         np.testing.assert_allclose(coverage(blocks(st),blocks(goal)),curve,atol=1e-6)
-    assert all(len(st)==241 for st in states)
+    last=moves*SUB
+    assert all(len(st)==last+1 for st in states)
     if expected is None:
         expected = {'Routes':[40.7,60.9],'Planner':[72.4,85.1],'Replan':[66.6,49.9],
                     'Wrong-way':[35.6,55.4],'Solution':[54.8,98.3]}[slug]
@@ -98,14 +99,17 @@ def render(record,case,preview=False,expected=None):
     base.dot((60,850),9,'#7096ff')
     base.txt(83,851,'PATH',18,'#b9ceff','bold')
     base.line([(151,829),(151,873)],'#526772',1.5)
-    for j in range(241):
-        if preview and j not in (0,pause*SUB,240):
+    ticks=range(last+1) if moves==24 else np.rint(np.linspace(0,last,moves*3+1)).astype(int)
+    for j in ticks:
+        if preview and j not in (0,pause*SUB,last):
             continue
         art=Art(base.image)
         for x,(project,scale),st,curve,onset,pal in zip(PANELS,cams,states,curves,stamps,(TEAL,ORANGE)):
             s=st[j]
             k=j//SUB
-            path=project(st[:j+1,:2])
+            # For long runs, show the last 20 moves to avoid obscuring the action.
+            begin=0 if moves==24 else max(0,k-20)*SUB
+            path=project(st[begin:j+1,:2])
             if j:
                 art.line(path,(255,255,255,205),5.7)
                 art.line(path,(36,81,190,185),3)
@@ -116,21 +120,23 @@ def render(record,case,preview=False,expected=None):
             art.block(project(polygon(s)),pal)
             art.dashed(project(target),'#6f5718',2.6)
             art.puck(path[-1],15*scale)
-            hit=curve[j]>.95
-            art.txt(x+PW-26,141,pct(curve[j]),36,'#087258' if hit else INK,'bold','r')
+            hit=curve[j if moves==24 else k*SUB]>.95
+            art.txt(x+PW-26,141,pct(curve[j if moves==24 else k*SUB]),36,'#087258' if hit else INK,'bold','r')
             art.txt(x+PW-175,141,'SOLVED' if hit else 'OVERLAP',16,GRAY,'bold','r')
             angle=np.rad2deg(angle_error(s[4],goal[4]))
             delta=np.linalg.norm(center(s)-CENTER)
             mark='—' if j<onset or onset<0 else f'{onset/SUB:.1f}'
-            for xx,label in [(24,f'{k:02} / 24'),(174,f'{angle:.1f}°'),
+            for xx,label in [(24,f'{k:02} / {moves}'),(174,f'{angle:.1f}°'),
                              (378,f'{delta:.1f} px'),(580,mark)]:
                 art.txt(x+xx,756,label,27,INK,'semi')
             art.box((x+18,780,x+PW-18,786),'#d3dedb',3)
             if j:
-                art.box((x+18,780,x+18+(PW-36)*j/240,786),pal[0],3)
-        text=end if j==240 else inside if j>=pause*SUB else intro
+                art.box((x+18,780,x+18+(PW-36)*j/last,786),pal[0],3)
+        text=end if j==last else inside if j>=pause*SUB else intro
+        if captions is not None and j!=last:
+            text=captions[max(t for t in captions if t<=k)]
         art.txt(178,850,text,25,'#f7faf8','semi')
-        yield art.image, (44 if j==0 else 82 if j==240 else 39 if j==pause*SUB else 1)
+        yield art.image, (44 if j==0 else 82 if j==last else 39 if j==pause*SUB else 1)
 
 
 if __name__=='__main__':
