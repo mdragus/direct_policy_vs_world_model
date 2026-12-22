@@ -231,3 +231,18 @@ Checkpoints, data, and generated reports stay outside version control. To run th
 These experiments test short-horizon control with structured visual inputs, a small MSE policy, and one particular latent planner. Low planning scores can reflect errors in either learned dynamics or the search objective. Different results are possible with longer tasks, a multimodal action policy, or a stronger planner. There is no claim about performance on a physical robot.
 
 Further reading includes [Diffusion Policy](https://arxiv.org/abs/2303.04137), [LeWorldModel](https://arxiv.org/abs/2603.19312), and [Planning from Imitation](https://arxiv.org/abs/2612.22322).
+
+### Timing the RL updates on CUDA
+
+Run `python benchmark_updates.py "$work"` after the seed 7 combined-reward
+run. This measures one learner at batch size 128 on one CPU thread and one GPU.
+It includes replay sampling, device transfers and all normal TD3 training work.
+Each timing uses 64 warmup updates and three measured groups of 216 updates.
+It excludes physics, rendering and evaluation. The benchmark uses throwaway
+models and keeps existing checkpoints unchanged.
+
+To use CUDA for the actor and critic updates on a new run, pass `--device cuda`
+to `scale_rl.py`. Rollouts, visual preprocessing, scoring and the replay buffer
+stay on CPU. The collector refreshes its policy snapshot once per batch. CUDA
+runs are saved in `actor_cuda/` separately from the CPU comparison. Different
+floating-point kernels and target noise streams can change training outcomes.

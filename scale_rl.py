@@ -28,9 +28,11 @@ def wider_actor(width):
     return wide
 
 
-def run(base, seed, name):
+def run(base, seed, name, device='cpu'):
     torch.set_num_threads(1)
-    path = base/'pool5'/f'seed{seed}'/'random'/'actor'
+    if device == 'cuda' and not torch.cuda.is_available():
+        raise RuntimeError('CUDA requested but not available')
+    path = base/'pool5'/f'seed{seed}'/'random'/('actor' if device == 'cpu' else 'actor_cuda')
     path.mkdir(exist_ok=True, parents=True)
     if (path/(name+'.json')).exists():
         return
@@ -50,7 +52,7 @@ def run(base, seed, name):
     mode = MODES[name]
     wide = name in ('local_wide', 'local_wide_precision')
     precision = name in ('local_precision', 'local_wide_precision')
-    settings = dict(shaping=mode, precision=precision)
+    settings = dict(shaping=mode, precision=precision, device=device)
     if name != 'td3':
         encoder = Projected(encoder)
         actor = wider_actor if wide else LocalActor
@@ -62,7 +64,7 @@ def run(base, seed, name):
     np.savez_compressed(path/(name+'_experience.npz'), states=s, actions=a)
     evaluate_model(name, model, path, encoder, seed, suite)
     active = int(sum(moving(ep).sum() for ep in s[PREFIX*scale:]))
-    summary = dict(online=online, moving=active, curriculum=progress, seed=seed,
+    summary = dict(online=online, moving=active, curriculum=progress, seed=seed, device=device,
                    shaping=mode, weights=WEIGHTS[mode], diameter=DIAMETER,
                    precision=precision, actor_parameters=sum(p.numel() for p in model.parameters()),
                    video=digest(weights), test=digest(suite), data=digest(pool))
@@ -75,5 +77,6 @@ if __name__ == '__main__':
     p.add_argument('base', type=Path)
     p.add_argument('--seed', type=int, required=True)
     p.add_argument('--name', choices=tuple(MODES), required=True)
+    p.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     a = p.parse_args()
-    run(a.base, a.seed, a.name)
+    run(a.base, a.seed, a.name, a.device)

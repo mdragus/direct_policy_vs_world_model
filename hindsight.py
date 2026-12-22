@@ -131,11 +131,13 @@ class Critics(nn.Module):
 
 
 class TD3:
-    def __init__(self, width, seed, anchor=False, stop=False, networks=(Actor, Critics)):
+    def __init__(self, width, seed, anchor=False, stop=False, networks=(Actor, Critics),
+                 device='cpu'):
         self.stop = stop
         self.anchor = anchor
+        self.device = torch.device(device)
         torch.manual_seed(seed+73)
-        self.actor, self.q = (factory(width) for factory in networks)
+        self.actor, self.q = (factory(width).to(self.device) for factory in networks)
         self.slow_actor = deepcopy(self.actor).requires_grad_(False)
         self.slow_q = deepcopy(self.q).requires_grad_(False)
         self.pi_opt = torch.optim.Adam(self.actor.parameters(), lr=.0003)
@@ -146,6 +148,9 @@ class TD3:
         losses = []
         for _ in range(count):
             hist, goal, a, r, done, nxt = replay.sample()
+            if self.device.type != 'cpu':
+                hist, goal, a, r, done, nxt = (
+                    x.to(self.device, non_blocking=True) for x in (hist, goal, a, r, done, nxt))
             with torch.no_grad():
                 noise = (.2*torch.randn_like(a)).clamp(-.5, .5)
                 target_action = (self.slow_actor(nxt, goal)+noise).clamp(-2., 2.)
@@ -155,7 +160,7 @@ class TD3:
             q1, q2 = self.q(hist, goal, a)
             loss = F.mse_loss(q1, y)+F.mse_loss(q2, y)
             update(loss, self.q_opt, self.q.parameters())
-            losses.append(loss.item())
+            losses.append(loss.detach())
             self.steps += 1
             if self.steps % 2 == 0:
                 self.q.requires_grad_(False)
@@ -177,7 +182,7 @@ class TD3:
                     for fast, slow in [(self.actor, self.slow_actor), (self.q, self.slow_q)]:
                         for src, dest in zip(fast.parameters(), slow.parameters()):
                             dest.lerp_(src, TAU)
-        return float(np.mean(losses))
+        return float(torch.stack(losses).double().mean().item())
 
 
 @torch.no_grad()
@@ -199,24 +204,30 @@ def collect(envs, video, actor, starts, goals, rng):
 
 
 def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1,
-             networks=(Actor, Critics), shaping='overlap', precision=False):
+             networks=(Actor, Critics), shaping='overlap', precision=False, device='cpu'):
     if scale < 1 or len(prefix) != PREFIX*scale or len(actions) != PREFIX*scale:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
-    policy = TD3(width, seed, anchor=anchor, stop=stop, networks=networks)
+    policy = TD3(width, seed, anchor=anchor, stop=stop, networks=networks, device=device)
     replay = Replay(seed+891, RANDOM_EPISODES*scale, shaping=shaping, precision=precision)
     schedule = np.repeat(SCHEDULE, scale).tolist()
     replay.add(video, prefix, actions)
     print(f'Initial HER pairs {len(replay.future)}', flush=True)
     policy.learn(replay, 1800*scale)
+    # Collection is a small CPU batch. Refresh a CPU snapshot once per batch
+    # instead of synchronizing the GPU at every simulator step.
+    collector = (policy.actor if policy.device.type == 'cpu'
+                 else deepcopy(policy.actor).cpu().eval().requires_grad_(False))
     envs = [Counter(simulator()) for _ in range(PARALLEL)]
     series, states, acts = [], [prefix], [actions]
     try:
         for i, horizon in enumerate(schedule):
             ids = rng.choice(bank[horizon], PARALLEL, replace=len(bank[horizon]) < PARALLEL)
             goals = prefix[ids, horizon]
-            s, a = collect(envs, video, policy.actor, prefix[ids, 0], goals, rng)
+            if collector is not policy.actor:
+                collector.load_state_dict(policy.actor.state_dict())
+            s, a = collect(envs, video, collector, prefix[ids, 0], goals, rng)
             states.append(s)
             acts.append(a)
             replay.add(video, s, a, goals)
@@ -237,4 +248,4 @@ def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, 
     finally:
         for e in envs:
             e.env.close()
-    return policy.actor.eval(), np.concatenate(states), np.concatenate(acts), series, online
+    return policy.actor.eval().cpu(), np.concatenate(states), np.concatenate(acts), series, online
