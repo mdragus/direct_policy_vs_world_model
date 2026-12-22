@@ -105,5 +105,24 @@ class ChunkTests(unittest.TestCase):
         data = tuple(a.cuda() for a in self.data)
         trained = fit(copy.deepcopy(model), data, ids)
         fast = graph_fit(model, data, ids)
-        for a, b in zip(trained.parameters(), fast.parameters()):
+        for (name, a), b in zip(trained.named_parameters(), fast.parameters()):
+            if name.endswith('in_proj_bias'):
+                # An additive key bias shifts every logit by the same amount.
+                # Its true gradient is zero, and Adam can amplify roundoff here.
+                q, key, v = a.chunk(3)
+                q2, key2, v2 = b.chunk(3)
+                torch.testing.assert_close(key, key2, atol=1e-4, rtol=0)
+                a, b = torch.cat((q, v)), torch.cat((q2, v2))
             torch.testing.assert_close(a, b, atol=2e-5, rtol=1e-4)
+        with torch.no_grad():
+            torch.testing.assert_close(trained(self.data[0]), fast(self.data[0]),
+                                       atol=2e-6, rtol=1e-5)
+
+    def test_synthetic_targets_do_not_read_replay_actions(self):
+        from distill_chunks import synthesize
+        teacher = AttentionPolicy(10).eval()
+        x, y, valid = self.data
+        pred = synthesize(teacher, self.data, block=1)
+        torch.testing.assert_close(pred, synthesize(teacher, (x, y+70, valid)))
+        torch.testing.assert_close(pred[valid], teacher(x)[valid])
+        self.assertEqual(pred[~valid].abs().sum(), 0.)
