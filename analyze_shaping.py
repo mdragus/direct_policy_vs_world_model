@@ -29,10 +29,10 @@ def measurements(states, goals, overlap):
                             distance.mean(0)))
 
 
-def read_seed(base, seed, test, hashes, replays):
+def read_seed(base, seed, test, hashes, replays, arms=ARMS):
     folder = base/'pool5'/f'seed{seed}'/'random'/'actor'
     schedule, initial, rows = None, None, []
-    for arm in ARMS:
+    for arm in arms:
         meta = json.loads((folder/f'{arm}.json').read_text())
         expected = dict(seed=seed, online=66960, video=digest(base.parent/f'seed{seed}'/'video.pt'),
                         **hashes)

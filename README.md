@@ -126,6 +126,47 @@ errors use degrees. Each bootstrap draw resamples tasks after averaging the thre
 seeds. The two 100-goal suites have both been inspected before, so this comparison
 is exploratory.
 
+### Precision or policy capacity?
+
+Start with the trained `local_both` runs and the same pool as the preceding comparison.
+The 2 × 2 experiment changes the width of the actor's two hidden layers (204 or
+408 units) and how strongly the reward values small changes near success. For the
+precision variant, define g(c) as overlap clipped to [0.85, 0.95]. Add
+`5 × (g(after) − g(before))` to the combined reward, including on relabeled goals.
+An improvement from 90% to 91% earns 0.06 from the overlap terms and going back
+costs 0.06. The one-time success bonus stays at 1.
+
+The two actors have 46,514 and 176,258 parameters. Within each seed, the critics
+keep identical widths and initial weights and TD3 draws the same target noise.
+Online trajectories can diverge. All four arms use 100,440 controller actions
+and 42,480 critic updates. The wider actor takes more compute per update.
+The representation, hold loss, imitation loss and 24-move evaluation stay fixed.
+
+```bash
+for seed in 7 17 27; do
+  for name in local_both local_precision local_wide local_wide_precision; do
+    python scale_rl.py "$work" --seed "$seed" --name "$name"
+  done
+done
+python analyze_precision.py "$work"
+```
+
+The output in `capacity/` includes individual trials, mean scores, paired differences
+and the interaction between the two changes. The main outcomes are reaching
+over 95% overlap at any move and finishing above it at move 24. The 90% cutoff
+is a diagnostic for near misses. The same exploratory evaluation caveats apply.
+
+### Failure clips
+
+Run `python failure_movies.py "$work" --capture-only` on the simulation host.
+Render with `python failure_movies.py runs/failure/replays.json` on a machine
+with Pillow and ffmpeg as described by movies.py. The selected cases come from
+the additional goals for `local_both`. The orange T shows the hybrid policy.
+The green T follows the random sequence that generated the goal and freezes at
+move 12. The sequence was held out of training. The renderer uses all ten
+physics steps per action for motion and updates statistics on completed moves.
+The capture step checks each replay against the recorded trajectory.
+
 ## Reproduce the pilot
 
 Use Python 3.12. A CPU is sufficient for these small models. For a CUDA run, install a compatible PyTorch build before installing the remaining requirements and pass `--device cuda` to both training commands.
