@@ -6,6 +6,8 @@ How much does a controller depend on human demonstrations? This PushT pilot vari
 
 [Rotation-only tests](ROTATION.md) compare how often each policy gets around the crossbar before pushing and include instructions for rendering five paired replays.
 
+[Visual versus exact state](COORDINATES.md) compares image features, T landmarks and velocities for direct policies and learned planners.
+
 ## Demonstration-free comparison
 
 This follow-up is independent of the human archive. It uses the same environment, visual representation and controllers as the first pilot. It generates its own random starts, goals, video pretraining data and tests. From a fresh environment with the requirements installed, run
