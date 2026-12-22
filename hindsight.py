@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from autonomous import Counter, HORIZON, PREFIX, RANDOM_EPISODES, blocks, coverage, goal_bank
 from models import DIM, HISTORY, Direct, advance, features, mlp
 from prepare import SCALE, reset_at, simulator
+from reward_shaping import WEIGHTS, bonus_table
 from train import hide_pusher, preprocess, update
 
 BATCH = 128
@@ -44,13 +45,17 @@ class Replay:
     Each row is (episode, time, goal frame), with -1 denoting the requested goal.
     Cache exact overlap before and after a transition for each future goal.
     """
-    def __init__(self, seed, episodes=RANDOM_EPISODES):
+    def __init__(self, seed, episodes=RANDOM_EPISODES, shaping='overlap'):
         self.rng = np.random.default_rng(seed)
         n, t = episodes, HORIZON
         self.h = torch.empty(n, t+1, HISTORY, DIM)
         self.a = torch.empty(n, t, 2)
         self.g = torch.empty(n, t+2, DIM)
         self.overlap = torch.full((n, t+1, t+2), float('nan'))
+        if shaping not in WEIGHTS:
+            raise ValueError(f'Unknown reward mode {shaping}')
+        self.shaping = shaping
+        self.bonus = None if shaping == 'overlap' else torch.full_like(self.overlap, float('nan'))
         self.count = 0
         self.future = np.empty((0, 3), dtype=np.int64)
         self.original = np.empty((0, 3), dtype=np.int64)
@@ -73,6 +78,9 @@ class Replay:
         diagonal = np.arange(HORIZON+1)
         ov[:, diagonal, diagonal] = 1
         self.overlap[target, :, :-1] = torch.from_numpy(ov)
+        if self.bonus is not None:
+            aux = bonus_table(states, goals, self.shaping)
+            self.bonus[target, :, :aux.shape[-1]] = torch.from_numpy(aux)
         # Exclude relabels that start already solved, including stationary T's.
         i, j = np.where(ov[:, t, f] <= .95)
         rows = np.column_stack([offset+i, t[j], f[j]])
@@ -96,6 +104,8 @@ class Replay:
             a = np.concatenate((a, b))
         i, t, f = torch.from_numpy(a).T
         r, done = rewards(self.overlap[i, t, f], self.overlap[i, t+1, f])
+        if self.bonus is not None:
+            r = r + self.bonus[i, t+1, f]
         return self.h[i, t], self.g[i, f], self.a[i, t], r, done, self.h[i, t+1]
 
 
@@ -184,13 +194,13 @@ def collect(envs, video, actor, starts, goals, rng):
 
 
 def train_rl(video, prefix, actions, seed, width=192, anchor=False, stop=False, scale=1,
-             networks=(Actor, Critics)):
+             networks=(Actor, Critics), shaping='overlap'):
     if scale < 1 or len(prefix) != PREFIX*scale or len(actions) != PREFIX*scale:
         raise ValueError('RL may only read the charged random prefix')
     rng = np.random.default_rng(seed+410)
     bank = goal_bank(prefix)
     policy = TD3(width, seed, anchor=anchor, stop=stop, networks=networks)
-    replay = Replay(seed+891, RANDOM_EPISODES*scale)
+    replay = Replay(seed+891, RANDOM_EPISODES*scale, shaping=shaping)
     schedule = np.repeat(SCHEDULE, scale).tolist()
     replay.add(video, prefix, actions)
     print(f'Initial HER pairs {len(replay.future)}', flush=True)

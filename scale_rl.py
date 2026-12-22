@@ -1,4 +1,4 @@
-"""Large-budget test of the original TD3 and the T-relative hybrid on random data."""
+"""Large-budget test of TD3 and T-relative hybrids with optional reward shaping."""
 import argparse
 import json
 from pathlib import Path
@@ -12,7 +12,11 @@ from contact_runs import evaluate_model
 from hindsight import train_rl
 from models import Video
 from prepare import moving
+from reward_shaping import DIAMETER, WEIGHTS
 from zero_demo import digest
+
+MODES = {'td3': 'overlap', 'local_hybrid': 'overlap', 'local_align': 'align',
+         'local_near': 'near', 'local_both': 'both'}
 
 
 def run(base, seed, name):
@@ -34,8 +38,9 @@ def run(base, seed, name):
     with np.load(pool) as f:
         states = f['states'][:PREFIX*scale].copy()
         actions = f['actions'][:PREFIX*scale].copy()
-    settings = {}
-    if name == 'local_hybrid':
+    mode = MODES[name]
+    settings = dict(shaping=mode)
+    if name != 'td3':
         encoder = Projected(encoder)
         settings.update(width=204, anchor=True, stop=True, networks=(LocalActor, LocalCritics))
     model, s, a, progress, online = train_rl(encoder, states, actions, seed, scale=scale, **settings)
@@ -46,6 +51,7 @@ def run(base, seed, name):
     evaluate_model(name, model, path, encoder, seed, suite)
     active = int(sum(moving(ep).sum() for ep in s[PREFIX*scale:]))
     summary = dict(online=online, moving=active, curriculum=progress, seed=seed,
+                   shaping=mode, weights=WEIGHTS[mode], diameter=DIAMETER,
                    video=digest(weights), test=digest(suite), data=digest(pool))
     (path/(name+'.json')).write_text(json.dumps(summary, indent=2)+'\n')
     print('Complete', path, name, flush=True)
@@ -55,6 +61,6 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('base', type=Path)
     p.add_argument('--seed', type=int, required=True)
-    p.add_argument('--name', choices=('td3', 'local_hybrid'), required=True)
+    p.add_argument('--name', choices=tuple(MODES), required=True)
     a = p.parse_args()
     run(a.base, a.seed, a.name)
