@@ -114,9 +114,9 @@ def policy(base, seed, name, video):
 
 
 @torch.inference_mode()
-def rollout(video, model, starts, goals, seed, planner, device):
+def rollout(video, model, starts, goals, seed, planner, device, *, state_observer=None):
     # The extra measurement hook copies observations after every physics step.
-    # Only the ordinary 10 Hz visual observations are fed to the controller.
+    # The controller receives observations only at the ordinary 10 Hz rate.
     envs = [simulator() for _ in starts]
     trace = np.empty((MOVES*SUB+1, len(starts), 5), dtype=np.float64)
     count = np.zeros(len(envs), dtype=int)
@@ -128,7 +128,9 @@ def rollout(video, model, starts, goals, seed, planner, device):
             trace[count[i], i] = env.get_obs()
         env.space.step = tick
         return original
-    def embed(states):
+    def embed(states, *, target=False):
+        if state_observer is not None:
+            return state_observer(states, None if target else envs)
         return video.encode(*pixels(render(torch.as_tensor(states, dtype=torch.float32))))
     originals = []
     try:
@@ -138,7 +140,7 @@ def rollout(video, model, starts, goals, seed, planner, device):
             originals.append(record(i, env))
         np.testing.assert_allclose(trace[0], starts, atol=.005)
         history = embed(trace[0])[:,None].expand(-1,HISTORY,-1)
-        goal = hide_pusher(embed(goals))
+        goal = hide_pusher(embed(goals, target=True))
         if planner:
             rng = torch.Generator(device=device).manual_seed(seed+881)
             model = model.to(device)
