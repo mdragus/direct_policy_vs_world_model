@@ -22,6 +22,7 @@ from zero_demo import WIDTH, digest, windows
 
 ARMS = ('relative_vision','relative_exact','full_vision','full_exact','full_motion',
         'world_latent','world_vision','world_exact')
+DYNAMIC_ARMS = ('dynamics_exact', 'dynamics_motion')
 
 
 def direct_loss(model, data, ids):
@@ -105,11 +106,12 @@ def errors(video, states, seed, name):
 
 def evaluate(dest, name, model, video, seed, tests, device):
     family,mode = name.split('_')
-    plan = family=='world'
-    observer = observe(mode,video,plan)
+    plan = family in ('world','dynamics')
+    observer = observe(mode,video,family=='world')
     all_rows = []
     for label,(tasks,starts,goals) in tests.items():
-        trace,cmd = rollout(video,model,starts,goals,seed,plan,device,state_observer=observer)
+        trace,cmd = rollout(video,model,starts,goals,seed,plan,device,state_observer=observer,
+                            score_dims=8 if family=='dynamics' else None)
         np.savez_compressed(dest/f'{name}_{label}.npz',states=trace,commands=cmd,goals=goals)
         if label=='rotation':
             rows = measure(trace,goals,tasks,seed,name)
@@ -126,8 +128,8 @@ def evaluate(dest, name, model, video, seed, tests, device):
     return all_rows
 
 
-def run(base, seed, device, arms=ARMS):
-    dest = base/'coordinates'/f'seed{seed}'
+def run(base, seed, device, arms=ARMS, group='coordinates'):
+    dest = base/group/f'seed{seed}'
     dest.mkdir(parents=True, exist_ok=True)
     pool,test = base/'pool5'/'random.npz',base/'test200.npz'
     cfg = json.loads((pool.parent/'counts.json').read_text())
@@ -142,25 +144,30 @@ def run(base, seed, device, arms=ARMS):
     video_path = base.parent/f'seed{seed}'/'video.pt'
     video = load_weights(Video(),video_path)
     assert a.shape==(4185,24,2) and s.shape==(4185,25,5)
-    vpath = dest.parent/'velocities.npz'
-    if 'full_motion' in arms:
+    vpath = base/'coordinates'/'velocities.npz'
+    if any(tag.endswith('_motion') for tag in arms):
         with np.load(vpath) as f:
             if f['source'].item()!=pool_hash:
                 raise ValueError('Wrong velocity replay')
             vel=torch.as_tensor(f['velocity'],device=device)
     print('Preparing',seed,device,flush=True)
     # The video supplies the original sampling mask, shared by all direct arms.
-    latent = encode(video,s)
-    pairs = useful(latent)
+    need_direct = any(not tag.startswith(('world_', 'dynamics_')) for tag in arms)
+    need_video = need_direct or any(tag in ('world_latent','world_vision') for tag in arms)
+    latent = encode(video,s) if need_video else None
+    pairs = useful(latent) if need_direct else np.empty((0,3),dtype=np.int64)
     pairs_gpu = torch.as_tensor(pairs,device=device)
-    batches = np.random.default_rng(seed+10).integers(len(pairs),size=(UPDATES,BATCH))
-    ids = torch.as_tensor(batches,device=device)
+    if need_direct:
+        batches = np.random.default_rng(seed+10).integers(len(pairs),size=(UPDATES,BATCH))
+        ids = torch.as_tensor(batches,device=device)
     planner_ids = torch.as_tensor(windows(seed,len(s),UPDATES),device=device)
     states = torch.as_tensor(s,dtype=torch.float32,device=device)
     actions = torch.as_tensor(a,dtype=torch.float32,device=device)
-    features = {'latent':latent.to(device), 'exact':exact(states),
-                'vision':torch.cat([estimated(video,x) for x in latent.split(128)]).to(device)}
-    if 'full_motion' in arms:
+    features = {'exact':exact(states)}
+    if need_video:
+        features['latent'] = latent.to(device)
+        features['vision'] = torch.cat([estimated(video,x) for x in latent.split(128)]).to(device)
+    if any(tag.endswith('_motion') for tag in arms):
         features['motion'] = exact(states,vel)
     estimates = [errors(video,np.concatenate([start,goal]),seed,label)
                  for label,(_,start,goal) in tests.items()]
@@ -175,10 +182,10 @@ def run(base, seed, device, arms=ARMS):
         family,mode=name.split('_')
         z=features[mode]
         torch.manual_seed(seed+73)
-        if family=='world':
-            code = z if mode=='latent' else world_features(z)
+        if family in ('world','dynamics'):
+            code = z if mode=='latent' or family=='dynamics' else world_features(z)
             data = (code.flatten(0,1),F.pad(actions,(0,0,0,1)).flatten(0,1))
-            model=optimize(World(WIDTH),data,planner_ids,world_loss)
+            model=optimize(World(WIDTH,dim=code.shape[-1]),data,planner_ids,world_loss)
         else:
             full = family=='full'
             data = direct_data(z,actions,pairs_gpu,full)
@@ -198,8 +205,12 @@ if __name__ == '__main__':
     p.add_argument('--device',choices=['cuda','cpu'],default='cuda')
     p.add_argument('--seeds',type=int,nargs='+',default=SEEDS)
     p.add_argument('--arms',nargs='+',choices=ARMS,default=ARMS)
+    p.add_argument('--dynamics',action='store_true',help='Run matched 13-channel dynamics controls')
     args=p.parse_args()
     torch.set_num_threads(1)
     for seed in args.seeds:
-        run(args.base,seed,torch.device(args.device),args.arms)
+        if args.dynamics:
+            run(args.base,seed,torch.device(args.device),DYNAMIC_ARMS,'coordinate_dynamics')
+        else:
+            run(args.base,seed,torch.device(args.device),args.arms)
     print('Coordinate runs complete',flush=True)

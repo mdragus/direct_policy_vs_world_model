@@ -90,9 +90,9 @@ class Direct(nn.Module):
 
 
 class World(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, dim=DIM):
         super().__init__()
-        self.head = mlp(HISTORY*DIM + 2 + 2, width, DIM)
+        self.head = mlp(HISTORY*dim + 2 + 2, width, dim)
 
     def forward(self, history, action):
         delta = self.head(torch.cat((features(history), action), -1))
@@ -111,7 +111,7 @@ def distance(z, goal, pusher_weight=.08):
 
 
 @torch.no_grad()
-def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.08):
+def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.08, score_dims=None):
     """Batched receding-horizon CEM over relative pusher targets."""
     batch = history.shape[0]
     mean = history.new_zeros(batch, 1, horizon, 2)
@@ -125,7 +125,11 @@ def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.
         for action in plans.unbind(2):
             z = world(rollout, action)
             rollout = advance(rollout, z)
-        cost = distance(z, goal[:, None], pusher_weight)
+        # Optional dynamics channels participate in rollouts but are not pose targets.
+        if score_dims is not None:
+            cost = distance(z[..., :score_dims], goal[:, None, :score_dims], pusher_weight)
+        else:
+            cost = distance(z, goal[:, None], pusher_weight)
         top = cost.topk(max(2, samples//8), largest=False, dim=1).indices
         elite = plans.gather(1, top[..., None, None].expand(-1, -1, horizon, 2))
         mean = elite.mean(1, keepdim=True)

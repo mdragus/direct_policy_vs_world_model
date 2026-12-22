@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from autonomous import blocks, coverage
-from coordinate_train import ARMS
+from coordinate_train import ARMS, DYNAMIC_ARMS
 from coordinates import observe, relative, UNIT
 from chunks import SEEDS, UPDATES, BATCH
 from experiment import write_csv
@@ -17,7 +17,7 @@ from prepare import LAG
 from rotation import angle_error, center, classify, load_weights, suite, SUB
 from zero_demo import digest
 
-PAIRS = [('relative_exact','relative_vision'), ('full_exact','full_vision'),
+PAIRS = [('dynamics_motion','dynamics_exact'),('relative_exact','relative_vision'), ('full_exact','full_vision'),
          ('full_motion','full_exact'), ('world_exact','world_vision'),
          ('world_vision','world_latent'), ('world_exact','world_latent')]
 KEYS = ('best','final','ever','end','under','push_under')
@@ -61,7 +61,7 @@ def summarize(rows):
     for label,n in [('rotation',95),('fresh',100)]:
         metrics=KEYS if label=='rotation' else KEYS[:4]
         values={}
-        for name in ARMS:
+        for name in ARMS+DYNAMIC_ARMS:
             group=[r for r in rows if r['suite']==label and r['model']==name]
             assert len(group)==len(SEEDS)*n
             a=np.asarray([[r[k] for k in metrics] for r in group],dtype=float).reshape(len(SEEDS),n,-1)
@@ -94,21 +94,25 @@ def audit(base):
     trials,angles,errors=[],[],[]
     for seed in SEEDS:
         folder=out/f'seed{seed}'
-        meta=json.loads((folder/'done.json').read_text())
+        extra=base/'coordinate_dynamics'/f'seed{seed}'
         vp=base.parent/f'seed{seed}'/'video.pt'
         expected=dict(pool=pool_hash,test=suite_hash,video=digest(vp),steps=100440,
                       updates=UPDATES,batch=BATCH,seed=seed)
-        if not all(meta[k]==v for k,v in expected.items()) or set(meta['params'])!=set(ARMS):
-            raise ValueError('Incomplete training metadata')
-        for left,right in PAIRS:
-            assert meta['params'][left]==meta['params'][right]
+        for location,names in [(folder,ARMS),(extra,DYNAMIC_ARMS)]:
+            meta=json.loads((location/'done.json').read_text())
+            if not all(meta[k]==v for k,v in expected.items()) or set(meta['params'])!=set(names):
+                raise ValueError('Incomplete training metadata')
+            for left,right in PAIRS:
+                if left in names:
+                    assert meta['params'][left]==meta['params'][right]
         errors.extend(read(folder/'visual_errors.csv'))
         with torch.no_grad():
             angles.extend(angle_diagnostics(load_weights(Video(),vp),seed,rs,rg))
-        records=read(folder/'trials.csv')
-        for name in ARMS:
+        records=read(folder/'trials.csv')+read(extra/'trials.csv')
+        for name in ARMS+DYNAMIC_ARMS:
+            src=extra if name in DYNAMIC_ARMS else folder
             for label,starts,goals,first in [('rotation',rs,rg,0),('fresh',fs,fg,100)]:
-                with np.load(folder/f'{name}_{label}.npz') as trace:
+                with np.load(src/f'{name}_{label}.npz') as trace:
                     states=trace['states']
                     np.testing.assert_array_equal(goals,trace['goals'])
                     np.testing.assert_allclose(starts,states[0],atol=.005)

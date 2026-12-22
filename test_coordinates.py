@@ -67,3 +67,16 @@ class CoordinateTests(unittest.TestCase):
         d=(obs.flatten(0,1),torch.nn.functional.pad(a,(0,0,0,1)).flatten(0,1))
         optimize(world,d,torch.as_tensor(windows(7,3,6))[:,:4],world_loss)
         self.assertTrue(torch.isfinite(world(obs[:,:3],a[:,0])).all())
+
+    def test_planner_ignores_dynamic_goal(self):
+        from models import cem
+        world=World(32,dim=13)
+        history=torch.randn(4,3,13)
+        goal=torch.randn(4,13)
+        def plan(z):
+            return cem(world,history,z,32,5,3,torch.Generator().manual_seed(8),
+                       pusher_weight=0.,score_dims=8)
+        changed=goal.clone()
+        changed[:,8:]=999.
+        changed[:,:2]=-999.
+        torch.testing.assert_close(plan(goal),plan(changed))
