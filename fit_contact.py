@@ -6,14 +6,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from contact_layer import ContactStep, rotate
+from contact_layer import ContactStep
 from coordinate_train import optimize
 from zero_demo import digest
 
 
 def pose_error(a,b):
     def pivot(z):
-        return z[:,2:4]+rotate(z.new_tensor([0.,45.]),z[:,4])
+        return z[:,2:4]+45*torch.stack((-z[:,4].sin(),z[:,4].cos()),-1)
     da=a[:,4]-b[:,4]
     return (pivot(a)-pivot(b)).norm(dim=-1), torch.atan2(da.sin(),da.cos()).abs()
 
