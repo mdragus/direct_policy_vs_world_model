@@ -65,3 +65,45 @@ class ChunkTests(unittest.TestCase):
                     hold[:, -4:] = 0.
                     expected = (model(x)-y[:, :1]).square().mean()+.75*model(hold).square().mean()
                     torch.testing.assert_close(objective(model, x, y, valid), expected)
+
+    def test_causal_prefix_and_teacher_shift(self):
+        model = AttentionPolicy(10, causal=True).eval()
+        x, y, valid = self.data
+        for j in (0, 4, 8):
+            altered = y.clone()
+            altered[:, j:] += 3.
+            torch.testing.assert_close(model.decode(x, altered)[:, :j+1],
+                                       model.decode(x, y)[:, :j+1])
+        with torch.no_grad():
+            plan = model(x)
+            torch.testing.assert_close(model.decode(x, plan), plan)
+            torch.testing.assert_close(model.generate(x, 2), plan[:, :2])
+        objective(model, x, y, valid).backward()
+        self.assertGreater(model.previous.weight.grad.norm().item(), 0.)
+
+    def test_reflection_geometry(self):
+        from chunks import mirror
+        torch.manual_seed(89)
+        self.obs[..., 4:] = torch.nn.functional.normalize(torch.randn_like(self.obs[..., 4:]), dim=-1)
+        x, y, valid = windows(self.obs, self.a, self.pairs)
+        # Mirror the underlying visual scene in world coordinates, including orientation.
+        scene = self.obs.clone()
+        scene[..., ::2].neg_()
+        commands = self.a.clone()
+        commands[..., 0].neg_()
+        expected = windows(scene, commands, self.pairs)
+        mx, my = mirror(x, y)
+        torch.testing.assert_close((mx, my, valid), expected)
+        torch.testing.assert_close(mirror(mx, my), (x, y))
+
+    @unittest.skipUnless(torch.cuda.is_available(), 'CUDA graph test')
+    def test_graph_matches_eager(self):
+        from autoregressive import graph_fit
+        import copy
+        model = AttentionPolicy(10, causal=True)
+        ids = torch.randint(0, 3, (12, 8), device='cuda')
+        data = tuple(a.cuda() for a in self.data)
+        trained = fit(copy.deepcopy(model), data, ids)
+        fast = graph_fit(model, data, ids)
+        for a, b in zip(trained.parameters(), fast.parameters()):
+            torch.testing.assert_close(a, b, atol=2e-5, rtol=1e-4)

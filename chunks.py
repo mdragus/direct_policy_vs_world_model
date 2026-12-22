@@ -23,7 +23,7 @@ INTERVALS = (1, 2, 5, 10)
 
 class AttentionPolicy(nn.Module):
     """One query per time step. Every query sees the same four visual tokens."""
-    def __init__(self, horizon, width=64):
+    def __init__(self, horizon, width=64, causal=False):
         super().__init__()
         self.horizon = horizon
         self.sizes = (4, 6, 6, 4)  # current, earlier motion, latest motion, goal error
@@ -33,18 +33,39 @@ class AttentionPolicy(nn.Module):
         self.cross = nn.MultiheadAttention(width, 4, batch_first=True)
         self.across = nn.MultiheadAttention(width, 4, batch_first=True)
         self.norm = nn.ModuleList(nn.LayerNorm(width) for _ in range(3))
-        self.ff = nn.Sequential(nn.Linear(width, 80), nn.SiLU(),
-                                             nn.Linear(80, width))
+        self.ff = nn.Sequential(nn.Linear(width, 80), nn.SiLU(), nn.Linear(80, width))
         self.readout = nn.Linear(width, 2)
+        self.causal = causal
+        self.register_buffer("mask", torch.ones(horizon, horizon, dtype=torch.bool).triu(1)
+                             if causal else None, persistent=False)
+        if causal:
+            self.previous = nn.Linear(2, width, bias=False)
 
-    def forward(self, x):
+    def decode(self, x, actions=None):
+        """Shift teacher actions internally so slot j only sees commands before j."""
         parts = x.split(self.sizes, dim=-1)
         memory = torch.stack([layer(p) for layer, p in zip(self.visual, parts)], 1)
         q = self.queries + self.context(x)[:, None, :]
+        if self.causal:
+            prior = torch.nn.functional.pad(actions[:, :-1], (0, 0, 1, 0))
+            q = q + self.previous(prior)
         h = q + self.cross(self.norm[0](q), memory, memory, need_weights=False)[0]
         z = self.norm[1](h)
-        h = h + self.across(z, z, z, need_weights=False)[0]
+        h = h + self.across(z, z, z, need_weights=False, attn_mask=self.mask)[0]
         return self.readout(h + self.ff(self.norm[2](h)))
+
+    def forward(self, x):
+        if not self.causal:
+            return self.decode(x)
+        return self.generate(x, self.horizon)
+
+    def generate(self, x, count):
+        # Only the prefix that will actually be executed is required at inference.
+        actions = x.new_zeros(len(x), self.horizon, 2)
+        for j in range(count):
+            prediction = self.decode(x, actions)
+            actions = torch.cat((actions[:, :j], prediction[:, j:j+1], actions[:, j+1:]), 1)
+        return actions[:, :count]
 
 
 class MLPPolicy(nn.Module):
@@ -71,11 +92,24 @@ def windows(features, commands, pairs, horizon=MAX_ACTIONS):
     return x, y, valid
 
 
+def mirror(x, y):
+    """Reflect across the T stem in the initial local frame, including the goal."""
+    x, y = x.clone(), y.clone()
+    x[:, ::2].neg_()
+    y[..., 0].neg_()
+    return x, y
+
+
 def objective(model, x, y, valid):
     k = model.horizon
     hold = x.clone()
     hold[:, -4:] = 0.
-    pred, stop = model(torch.cat((x, hold))).chunk(2)
+    batch = torch.cat((x, hold))
+    if getattr(model, 'causal', False):
+        teacher = torch.cat((y[:, :k], torch.zeros_like(y[:, :k])))
+        pred, stop = model.decode(batch, teacher).chunk(2)
+    else:
+        pred, stop = model(batch).chunk(2)
     err = (pred-y[:, :k]).square().mean(-1)
     mask = valid[:, :k]
     per_window = (err * mask).sum(1) / mask.sum(1)
@@ -98,7 +132,10 @@ class Controller(nn.Module):
         j = self.step % self.interval
         if j == 0:
             x, basis = inputs(history[..., :6], goal[:, :6], True)
-            local = self.model(x)
+            if getattr(self.model, 'causal', False) and self.step > 0:
+                local = self.model.generate(x, self.interval)
+            else:
+                local = self.model(x)
             self.plan = local @ basis.transpose(1, 2)
             if self.first is None:
                 self.first = (local.detach(), self.plan.detach(), basis.detach())
@@ -129,9 +166,9 @@ def fit(model, data, indices):
     return model.cpu().eval()
 
 
-def run(base, device, seed):
+def prepare_data(base, device, seed, folder='chunks'):
     pool = base/'pool5'
-    dest = base/'chunks'/f'seed{seed}'
+    dest = base/folder/f'seed{seed}'
     dest.mkdir(parents=True, exist_ok=True)
     archive, suite = pool/'random.npz', base/'test200.npz'
     cfg = json.loads((pool/'counts.json').read_text())
@@ -156,6 +193,21 @@ def run(base, device, seed):
     meta = dict(seed=seed, pool=digest(archive), suite=digest(suite), encoder=digest(path),
                 counts=counts, steps=100440, updates=UPDATES, batch=BATCH, device=str(device),
                 models={})
+    return dest, video, suite, data, indices, meta
+
+
+def evaluate_policy(dest, video, suite, seed, model, tag, intervals):
+    torch.save(model.state_dict(), dest/(tag+'.pt'))
+    for interval in intervals:
+        wrapper = Controller(model, interval).eval()
+        evaluate_model(f'{tag}_r{interval}', wrapper, dest, Projected(video), seed, suite)
+        if interval == 1:
+            local, world, basis = (a.numpy() for a in wrapper.first)
+            np.savez_compressed(dest/(tag+'_first.npz'), local=local, world=world, basis=basis)
+
+
+def run(base, device, seed):
+    dest, video, suite, data, indices, meta = prepare_data(base, device, seed)
     for cls, kind in [(AttentionPolicy, 'attn'), (MLPPolicy, 'mlp')]:
         for k in (10, 1):
             torch.manual_seed(seed+73)
@@ -164,13 +216,7 @@ def run(base, device, seed):
             meta['models'][tag] = sum(p.numel() for p in model.parameters())
             print('training', tag, meta['models'][tag], 'parameters on', device, flush=True)
             model = fit(model, data, indices)
-            torch.save(model.state_dict(), dest/(tag+'.pt'))
-            for interval in (INTERVALS if k == 10 else (1,)):
-                wrapper = Controller(model, interval).eval()
-                evaluate_model(f'{tag}_r{interval}', wrapper, dest, Projected(video), seed, suite)
-                if interval == 1:
-                    local, world, basis = (a.numpy() for a in wrapper.first)
-                    np.savez_compressed(dest/(tag+'_first.npz'), local=local, world=world, basis=basis)
+            evaluate_policy(dest, video, suite, seed, model, tag, INTERVALS if k == 10 else (1,))
     (dest/'done.json').write_text(json.dumps(meta, indent=2)+'\n')
 
 
