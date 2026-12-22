@@ -79,6 +79,53 @@ python contact_report.py "$work" --out "$work/PushT-overnight.html"
 
 The export verifies the saved coverage and task pairing. It creates `results.csv`, `contrasts.csv` and `replays.json`. For the interactive viewer the three examples rank 25th, 50th and 90th of 100 by the final coverage of the higher-budget, slowed T-relative policy on the additional goals, using seed 17. Every controller is shown the same three examples. Some variants were designed after observing other results, so comparisons are exploratory.
 
+### Alignment and pusher distance rewards
+
+This comparison starts from the T-relative TD3 hybrid with hindsight imitation and the
+hold loss. All four arms train from scratch with the same encoder per seed, goal
+schedule, initial random data and exploration noise. Only the reward changes. The
+existing `local_hybrid` run is the control. No test-time slowdown is applied.
+
+The original reward is the change in coverage plus 1 on exceeding 95% overlap.
+The shaped variants use two optional terms, evaluated after the move.
+
+- `local_align` adds `0.01 × (1 − angular error / π)`. The error is the shortest
+  angular distance to the goal in radians. Exact alignment earns 0.01, a quarter
+  turn earns 0.005, and an upside-down T earns zero. The bonus repeats even if
+  the T stays still. This can favor holding the correct angle while out of place.
+- `local_near` subtracts 0.001 if the pusher center is farther than the maximum span
+  of the T (about 141.51 pixels) from its current rotation center. Moving anywhere
+  inside this radius has zero distance cost.
+- `local_both` includes both terms. Over 24 moves, the undiscounted bonus is at most
+  0.24 and the maximum cumulative distance cost is 0.024.
+
+Replay recomputes the angle for the requested or relabeled goal. Pusher distance
+always refers to the physical T. The exact poses only enter scoring. Actor and
+critic inputs still come from the frozen visual encoder. The threshold for success,
+termination, HER eligibility and the 24-move evaluation are unchanged.
+
+After preparing the larger random pool and frozen encoders above, run
+
+```bash
+for seed in 7 17 27; do
+  for name in local_hybrid local_align local_near local_both; do
+    python scale_rl.py "$work" --seed "$seed" --name "$name"
+  done
+done
+python analyze_shaping.py "$work"
+```
+
+Each run uses 33,480 initial and 66,960 online transitions. Completed runs are
+reused by name. Use a fresh output location for a change to the reward weights.
+The analysis checks the shared training prefix, goals, step counts and geometry.
+Under `shaping/`, `summary.csv` contains scores by suite and reward, `trials.csv`
+contains individual test results, `comparisons.csv` contains paired 95% bootstrap
+intervals and `examples.json` contains the previous viewer's three example tasks.
+Proportions use percentages and their differences use percentage points. Angle
+errors use degrees. Each bootstrap draw resamples tasks after averaging the three
+seeds. The two 100-goal suites have both been inspected before, so this comparison
+is exploratory.
+
 ## Reproduce the pilot
 
 Use Python 3.12. A CPU is sufficient for these small models. For a CUDA run, install a compatible PyTorch build before installing the remaining requirements and pass `--device cuda` to both training commands.
