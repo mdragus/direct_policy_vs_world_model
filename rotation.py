@@ -115,7 +115,7 @@ def policy(base, seed, name, video):
 
 @torch.inference_mode()
 def rollout(video, model, starts, goals, seed, planner, device, *, state_observer=None, score_dims=None,
-            moves=MOVES, horizon=5):
+            moves=MOVES, horizon=5, trajectory_cost=None):
     # The extra measurement hook copies observations after every physics step.
     # The controller receives observations only at the ordinary 10 Hz rate.
     if moves < 1 or horizon < 1:
@@ -150,8 +150,10 @@ def rollout(video, model, starts, goals, seed, planner, device, *, state_observe
         commands = []
         for t in range(moves):
             if planner:
+                if trajectory_cost is not None:
+                    trajectory_cost.observe(history[:,-1].to(device))
                 action = cem(model, history.to(device), goal.to(device), 64, horizon, 3, rng, 0.,
-                             score_dims=score_dims)
+                             score_dims=score_dims, trajectory_cost=trajectory_cost)
             else:
                 action = model(history, goal)
             target = np.clip(trace[t*SUB,:,:2]+SCALE*action.clamp(-2.,2.).cpu().numpy(), 0, 512)

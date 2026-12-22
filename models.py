@@ -111,7 +111,8 @@ def distance(z, goal, pusher_weight=.08):
 
 
 @torch.no_grad()
-def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.08, score_dims=None):
+def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.08, score_dims=None,
+        trajectory_cost=None):
     """Batched receding-horizon CEM over relative pusher targets."""
     batch = history.shape[0]
     mean = history.new_zeros(batch, 1, horizon, 2)
@@ -122,11 +123,16 @@ def cem(world, history, goal, samples, horizon, iterations, rng, pusher_weight=.
         plans = (mean + std*noise).clamp(-2., 2.)
         plans[:, :1] = mean
         rollout = expanded
+        predicted = []
         for action in plans.unbind(2):
             z = world(rollout, action)
             rollout = advance(rollout, z)
+            if trajectory_cost is not None:
+                predicted.append(z)
         # Optional dynamics channels participate in rollouts but are not pose targets.
-        if score_dims is not None:
+        if trajectory_cost is not None:
+            cost = trajectory_cost(torch.stack(predicted,dim=2),goal)
+        elif score_dims is not None:
             cost = distance(z[..., :score_dims], goal[:, None, :score_dims], pusher_weight)
         else:
             cost = distance(z, goal[:, None], pusher_weight)
